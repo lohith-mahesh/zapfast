@@ -1,4 +1,4 @@
-Individual call history macOS tests
+name: Individual call history macOS tests
 
 on:
   push:
