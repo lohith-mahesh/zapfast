@@ -1,0 +1,137 @@
+name: Capture synthetic call-history evidence
+on:
+  push:
+    branches: [call-history-demo-evidence]
+permissions:
+  contents: read
+jobs:
+  capture:
+    name: Capture ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: 01-before-bulk-clear, sha: 010403fc964893f66a0ee3c8b28aa3360d9701ef, mode: baseline}
+          - {name: 02-bulk-clear-before-right-click, sha: 4c3c326edc53d1ee3964c1e05d2647a49c5f1cac, mode: bulk}
+          - {name: 03-right-click-removal, sha: 107815a2ddf94ac43a332b32c769b242f36aac7d, mode: individual}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LC_ALL: C.UTF-8
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+      - name: Install build and screenshot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth xdotool imagemagick tesseract-ocr
+      - name: Build offline demo
+        run: cargo build --locked --features demo --bin zapfast
+      - name: Capture synthetic calls and check the visible labels
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          export OUT="$RUNNER_TEMP/call-history-evidence"
+          export CAPTURE_BIN="$PWD/target/debug/zapfast"
+          mkdir -p "$OUT"
+          xvfb-run -a -s "-screen 0 1280x900x24" python3 - <<'PY'
+          import csv, io, os, pathlib, re, subprocess, tempfile, time
+          mode=os.environ['MODE']; out=pathlib.Path(os.environ['OUT'])
+          def cmd(*args):
+              return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True)
+          def mouse(w,x,y,b=None):
+              cmd('xdotool','mousemove','--window',w,str(x),str(y))
+              if b: cmd('xdotool','click',str(b))
+          def shot(w,p):
+              cmd('import','-window',w,str(p))
+              assert p.stat().st_size > 15000
+          def words(p):
+              return [q for q in csv.DictReader(io.StringIO(cmd('tesseract',str(p),'stdout','--psm','11','tsv')),delimiter='\t') if q.get('text','').strip()]
+          def norm(w):
+              return re.sub(r'[^a-z0-9]','',w['text'].lower())
+          def xy(w):
+              return (int(w['left'])+int(w['width'])//2,int(w['top'])+int(w['height'])//2)
+          def label(ws):
+              return ' '.join(w['text'] for w in ws).lower()
+          def window(p):
+              for _ in range(40):
+                  for args in (['--pid',str(p.pid)],['--name','ZapFast']):
+                      try: return cmd('xdotool','search','--onlyvisible',*args).strip().splitlines()[-1]
+                      except (subprocess.CalledProcessError,IndexError): pass
+                  if p.poll() is not None: break
+                  time.sleep(.25)
+              raise RuntimeError('Could not find offline demo window')
+          for theme in ('dark','light'):
+              with tempfile.TemporaryDirectory() as tmp:
+                  d=pathlib.Path(tmp); env=os.environ.copy()
+                  for k in ('HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR'):
+                      (d/k).mkdir(mode=0o700); env[k]=str(d/k)
+                  env.pop('DBUS_SESSION_BUS_ADDRESS',None)
+                  page='calls'+(',light' if theme=='light' else '')
+                  p=subprocess.Popen([env['CAPTURE_BIN'],'--demo','--demo-page',page],env=env)
+                  try:
+                      w=window(p); mouse(w,700,620); time.sleep(1.4)
+                      base=out/(theme+'-calls.png'); shot(w,base)
+                      ws=words(base)
+                      assert 'ada' in [norm(q) for q in ws],label(ws)
+                      tmp_shot=d/'scratch.png'
+                      if mode=='bulk':
+                          headers=sorted([xy(q) for q in ws if norm(q)=='calls' and xy(q)[0]<500 and xy(q)[1]<115], key=lambda a:a[1])
+                          target=None
+                          if headers:
+                              hx,hy=headers[0]
+                              for y in (hy,hy+8,hy-8):
+                                  for x in range(max(hx+55,235),500,14):
+                                      mouse(w,x,y); time.sleep(.5); shot(w,tmp_shot)
+                                      if 'clear call history' in label(words(tmp_shot)):
+                                          target=(x,y); break
+                                  if target: break
+                          if target:
+                              mouse(w,*target,b=1); time.sleep(.35); shot(w,tmp_shot)
+                              seen=label(words(tmp_shot))
+                              if 'cancel' in seen and 'clear' in seen:
+                                  shot(w,out/(theme+'-clear-confirmation.png'))
+                          if not (out/(theme+'-clear-confirmation.png')).exists():
+                              print('Bulk confirmation not captured in '+theme,flush=True)
+                      if mode=='individual':
+                          ada=sorted([xy(q) for q in ws if norm(q)=='ada' and xy(q)[0]<500],key=lambda a:a[1])
+                          mouse(w,*ada[0],b=3); time.sleep(.45); shot(w,tmp_shot)
+                          menu=words(tmp_shot)
+                          assert 'delete one call' in label(menu),label(menu)
+                          shot(w,out/(theme+'-grouped-call-menu.png'))
+                          delete=[xy(q) for q in menu if norm(q)=='delete']
+                          mouse(w,*delete[0]); time.sleep(.55); shot(w,tmp_shot)
+                          opts=words(tmp_shot)
+                          if not any(norm(q)=='1' for q in opts):
+                              mouse(w,*delete[0],b=1); time.sleep(.4); shot(w,tmp_shot); opts=words(tmp_shot)
+                          items=[xy(q) for q in opts if norm(q)=='1']
+                          if items and sum(norm(q)=='missed' for q in opts)>=2:
+                              shot(w,out/(theme+'-choose-one-call.png'))
+                              mouse(w,*items[0],b=1); time.sleep(.35); shot(w,tmp_shot)
+                              seen=label(words(tmp_shot))
+                              if 'cancel' in seen and 'delete' in seen:
+                                  shot(w,out/(theme+'-delete-confirmation.png'))
+                  finally:
+                      p.terminate()
+                      try: p.wait(timeout=3)
+                      except subprocess.TimeoutExpired: p.kill(); p.wait()
+          for f in sorted(out.glob('*.png')):
+              print(f.name,cmd('identify','-format','%wx%h',str(f)),flush=True)
+          PY
+      - name: Store screenshots as artifacts, not commits
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/call-history-evidence/*.png
+          if-no-files-found: error
+          retention-days: 14
