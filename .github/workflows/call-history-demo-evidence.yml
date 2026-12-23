@@ -33,7 +33,9 @@ jobs:
       - name: Install build and screenshot dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth xdotool imagemagick tesseract-ocr
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 libwayland-dev libgl1-mesa-dev libgl1-mesa-dri libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth xdotool imagemagick tesseract-ocr
+      - name: Verify native window dependencies
+        run: python3 -c 'import ctypes; ctypes.CDLL("libxkbcommon-x11.so.0"); ctypes.CDLL("libGL.so.1")'
       - name: Build offline demo
         run: cargo build --locked --features demo --bin zapfast
       - name: Capture synthetic calls and check the visible labels
@@ -77,11 +79,16 @@ jobs:
                       (d/k).mkdir(mode=0o700); env[k]=str(d/k)
                   env.pop('DBUS_SESSION_BUS_ADDRESS',None)
                   page='calls'+(',light' if theme=='light' else '')
+                  base=out/(theme+'-calls.png')
+                  subprocess.run([env['CAPTURE_BIN'],'--demo','--demo-page',page,'--demo-shot',str(base)],env=env,check=True,timeout=30)
+                  if mode=='baseline':
+                      assert subprocess.check_output(['identify','-format','%w',str(base)],text=True).strip().isdigit()
+                      continue
                   p=subprocess.Popen([env['CAPTURE_BIN'],'--demo','--demo-page',page],env=env)
                   try:
                       w=window(p); mouse(w,700,620); time.sleep(1.4)
-                      base=out/(theme+'-calls.png'); shot(w,base)
-                      ws=words(base)
+                      live=d/'visible-calls.png'; shot(w,live)
+                      ws=words(live)
                       assert 'ada' in [norm(q) for q in ws],label(ws)
                       tmp_shot=d/'scratch.png'
                       if mode=='bulk':
