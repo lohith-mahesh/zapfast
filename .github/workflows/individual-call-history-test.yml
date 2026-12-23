@@ -1,0 +1,32 @@
+name: Individual call history tests
+
+on:
+  push:
+    branches: [individual-call-history-test]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux call history tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+          components: rustfmt
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run the full test suite with all features
+        run: cargo test --locked --all-targets --all-features
