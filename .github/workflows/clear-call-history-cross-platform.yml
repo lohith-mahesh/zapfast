@@ -1,0 +1,32 @@
+name: Clear call history cross-platform tests
+
+on:
+  push:
+    branches: [clear-call-history-cross-platform]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+      - name: Tests (default features)
+        run: cargo test --locked --all-targets
+      - name: Tests (all features)
+        run: cargo test --locked --all-targets --all-features
