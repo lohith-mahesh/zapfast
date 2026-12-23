@@ -1,0 +1,81 @@
+name: Dark call-history confirmation screenshot
+
+on:
+  push:
+    branches: [call-history-dark-dialog-evidence]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dark-call-history-confirmation
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      LIBGL_ALWAYS_SOFTWARE: 1
+      LC_ALL: C.UTF-8
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up the pinned Rust toolchain
+        run: rustup show
+      - name: Install native build and capture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 libwayland-dev libgl1-mesa-dev libgl1-mesa-dri libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl xvfb xauth imagemagick tesseract-ocr
+      - name: Select the real confirmation dialog in the offline demo
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("src/demo.rs")
+          code = file.read_text()
+          marker = '            "clear-media" => {'
+          assert code.count(marker) == 1, "Demo selector changed"
+          scene = (
+              '            "clear-call-history-evidence" => {\n'
+              '                app.settings.theme = ThemeChoice::Dark;\n'
+              '                app.dialog = Some(Dialog::ConfirmClearCallLog(app.account().id.clone()));\n'
+              '            }\n'
+          )
+          file.write_text(code.replace(marker, scene + marker))
+          PY
+      - name: Build the offline demo
+        run: cargo build --locked --features demo --bin zapfast
+      - name: Render and check the dark confirmation
+        run: |
+          set -euo pipefail
+          isolated="$(mktemp -d "$RUNNER_TEMP/demo-home.XXXXXX")"
+          trap 'rm -r -- "$isolated"' EXIT
+          export HOME="$isolated/home" XDG_CONFIG_HOME="$isolated/config" XDG_DATA_HOME="$isolated/data"
+          export XDG_STATE_HOME="$isolated/state" XDG_CACHE_HOME="$isolated/cache" XDG_RUNTIME_DIR="$isolated/runtime"
+          install -d -m 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+          unset DBUS_SESSION_BUS_ADDRESS
+          mkdir -p "$RUNNER_TEMP/dark-call-evidence"
+          out="$RUNNER_TEMP/dark-call-evidence/dark-clear-confirmation.png"
+          timeout 90s xvfb-run -a -s "-screen 0 1280x900x24" \
+            ./target/debug/zapfast --demo --demo-page calls,clear-call-history-evidence --demo-shot "$out"
+          test "$(identify -format '%m %wx%h' "$out")" = "PNG 1180x780"
+          luma="$(convert "$out" -crop 100x65+980+55 +repage -colorspace Gray -format '%[fx:mean]' info:)"
+          awk -v luma="$luma" 'BEGIN { if (luma > 0.3) exit 1 }'
+          convert "$out" -crop 600x280+290+245 +repage -colorspace Gray -negate \
+            -resize 250% -auto-level "$isolated/check.png"
+          text="$(tesseract "$isolated/check.png" stdout --psm 11 2>/dev/null)"
+          printf '%s\n' "$text"
+          if ! printf '%s' "$text" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alpha:]' | grep -q clearcallhistory; then
+            echo "::warning::Check the dialog visually; OCR did not recover its title."
+          fi
+          echo "Captured dark-clear-confirmation.png (1180×780, demo account only)."
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dark-clear-confirmation
+          path: ${{ runner.temp }}/dark-call-evidence/dark-clear-confirmation.png
+          if-no-files-found: error
+          retention-days: 14
