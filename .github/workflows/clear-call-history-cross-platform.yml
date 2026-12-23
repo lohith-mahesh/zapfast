@@ -1,4 +1,4 @@
-Clear call history macOS tests
+name: Clear call history macOS tests
 
 on:
   push:
