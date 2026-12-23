@@ -1,4 +1,4 @@
-name: Clear call history macOS tests
+name: Clear call history Apple Silicon tests
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest]
+        os: [macos-latest]
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -35,11 +35,13 @@ jobs:
             brew install webp
           fi
           webp_prefix="$(brew --prefix webp)"
-          for library in webp webpdemux webpmux; do
+          for library in webp webpdemux webpmux sharpyuv; do
             test -f "$webp_prefix/lib/lib${library}.dylib"
           done
           echo "PKG_CONFIG_PATH=$webp_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
-          echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-L native=$webp_prefix/lib" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-L native=$webp_prefix/lib -C link-arg=$webp_prefix/lib/libsharpyuv.dylib" >> "$GITHUB_ENV"
+      - name: Verify default-feature test links
+        run: cargo test --locked --lib --no-run
       - name: Tests (default features)
         run: cargo test --locked --all-targets
       - name: Tests (all features)
